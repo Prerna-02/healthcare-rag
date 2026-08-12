@@ -26,8 +26,23 @@ for _ in $(seq 1 60); do
     sleep 2
 done
 
+# XSRF protection is disabled DELIBERATELY, and only here in the container.
+#
+# Hugging Face serves the Space inside an iframe on huggingface.co, which makes
+# Streamlit's XSRF cookie a third-party cookie — browsers block it. The file
+# uploader then POSTs without a valid token and the server answers 403
+# ("AxiosError: Request failed with status code 403"). Nothing else in the app
+# breaks, because only uploads carry that check.
+#
+# The residual risk is small for this app: there is no login, no account, and no
+# destructive action an attacker could trigger on a victim's behalf. The worst
+# case is a cross-site request adding a document to someone's own throwaway
+# session. Local development (two terminals, no proxy) keeps XSRF ON — this
+# relaxation is scoped to the deployed container.
 exec streamlit run app.py \
     --server.port 7860 \
     --server.address 0.0.0.0 \
     --server.enableCORS false \
-    --server.enableXsrfProtection true
+    --server.enableXsrfProtection false \
+    --server.fileWatcherType none \
+    --browser.gatherUsageStats false
