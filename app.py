@@ -14,13 +14,18 @@ import streamlit as st
 
 API_URL = os.environ.get("HEALTHRAG_API_URL", "http://127.0.0.1:8000")
 DISCLAIMER_BANNER = (
-    "⚕️ **Educational use only — not medical advice.** This tool retrieves from "
+    "⚕️ **Educational use only. Not medical advice.** This tool retrieves from "
     "indexed clinical guidelines; it does not diagnose, prescribe, or handle "
     "emergencies. Always consult a qualified healthcare professional."
 )
 BADGE = {"HIGH": "🟢", "MEDIUM": "🟡", "LOW": "🔴"}
+# Shown in the scope selector; maps to the backend's ALL_DOCUMENTS sentinel by
+# being translated to None, which the API reads as "search everything".
+ALL_DOCUMENTS_LABEL = "All uploaded documents"
 
 st.set_page_config(page_title="Healthcare Knowledge Navigator", page_icon="⚕️")
+
+
 
 
 def recent_history(messages: list, max_msgs: int = 4) -> list:
@@ -37,14 +42,14 @@ def recent_history(messages: list, max_msgs: int = 4) -> list:
     return hist
 
 
-def call_api(question: str, history: list | None = None,
-             session_id: str | None = None) -> dict | None:
-    """POST the question (+ recent history, + optional uploaded-doc session) to the
-    backend; return JSON or None if unreachable."""
+def call_api(question: str, history: list | None = None, session_id: str | None = None,
+             document: str | None = None) -> dict | None:
+    """POST the question (+ recent history, + the upload session and optionally a
+    single document to scope to) to the backend; return JSON or None if unreachable."""
     try:
         resp = requests.post(f"{API_URL}/query",
                              json={"question": question, "history": history or [],
-                                   "session_id": session_id},
+                                   "session_id": session_id, "document": document},
                              timeout=300)
         resp.raise_for_status()
         return resp.json()
@@ -70,10 +75,19 @@ def render_answer(data: dict | None) -> None:
         st.markdown(f"**Confidence:** {BADGE.get(level, '')} {level} "
                     f"&nbsp;·&nbsp; relevance {data['confidence_score']:.2f}")
 
+    # A LOW score means the retrieved passages barely matched the question, but the
+    # model still writes in the same assertive voice it uses when they matched well.
+    # The badge and the prose then disagree, and readers follow the prose — so say
+    # it in words, above the answer, where it cannot be missed.
+    if level == "LOW":
+        st.warning("Low retrieval confidence. The indexed documents may not really "
+                   "cover this question, and the answer below can look more certain "
+                   "than the evidence supports. Check the sources before relying on it.")
+
     st.markdown(data["answer"])
 
     if data.get("truncated"):
-        st.warning("⚠️ This answer may be incomplete — it reached the length limit. "
+        st.warning("⚠️ This answer may be incomplete. It reached the length limit. "
                    "Try a more specific question.")
     if data.get("conflict"):
         st.info(data["conflict"])
@@ -86,7 +100,7 @@ def render_answer(data: dict | None) -> None:
         for c in citations:
             stale = " ⚠️ >5yr" if not c["is_current"] else ""
             date = f" · {c['date']}" if c["date"] else ""
-            with st.expander(f"[{c['index']}] {c['title']} — p.{c['page']}{date}{stale}"):
+            with st.expander(f"[{c['index']}] {c['title']}   p.{c['page']}{date}{stale}"):
                 st.caption(f"…{c['snippet']}…")
                 if c.get("source_url"):
                     st.markdown(f"[Open source]({c['source_url']})")
@@ -101,8 +115,6 @@ st.warning(DISCLAIMER_BANNER)   # re-rendered every run -> a persistent banner
 
 with st.sidebar:
     st.subheader("Your documents")
-    st.caption("⚠️ Educational PDFs only — **do not upload patient data / PHI.** "
-               "Files are processed in memory for this session only and are never stored.")
     uploads = st.file_uploader("Upload PDF(s)", type="pdf", accept_multiple_files=True)
     if uploads:
         names = sorted(f.name for f in uploads)
@@ -116,17 +128,37 @@ with st.sidebar:
                     info = resp.json()
                     st.session_state.session_id = info["session_id"]
                     st.session_state.uploaded_names = names
+                    st.session_state.documents = info["documents"]
                     st.success(f"Indexed {info['n_docs']} doc(s) · {info['n_chunks']} chunks")
                 except requests.exceptions.RequestException as exc:
                     st.error(f"Upload failed: {exc}")
 
-    # Source toggle — only offer the uploaded docs once at least one exists.
-    if st.session_state.get("session_id") and st.session_state.get("uploaded_names"):
-        n = len(st.session_state.uploaded_names)
-        st.session_state.source = st.radio(
-            "Answer from:", ["Guideline corpus", f"Uploaded: {n} document(s)"])
-    else:
-        st.session_state.source = "Guideline corpus"
+    documents = st.session_state.get("documents") or []
+    if documents:
+        # Scope selector. Uploads all share one index, so without this a question
+        # about one PDF returns whatever scored highest across every PDF loaded.
+        st.session_state.document = st.selectbox(
+            "Search in:", [ALL_DOCUMENTS_LABEL] + [d["filename"] for d in documents])
+
+        # Publication year drives the >5yr staleness warning, and it is inferred
+        # rather than known — show where it came from so a guess reads as a guess.
+        with st.expander("Document details"):
+            for d in documents:
+                stale = " ⚠️ over 5 years old" if not d["is_current"] else ""
+                year = d["publication_date"]
+                shown = "year not found" if year == "unknown" else f"{year} ({d['date_source']})"
+                st.caption(f"**{d['filename']}** · {d['n_chunks']} chunks · {shown}{stale}")
+
+        if st.button("Clear documents"):
+            if st.session_state.get("session_id"):
+                try:
+                    requests.delete(f"{API_URL}/session/{st.session_state.session_id}",
+                                    timeout=30)
+                except requests.exceptions.RequestException:
+                    pass        # the TTL will collect it anyway
+            for key in ("session_id", "uploaded_names", "documents", "document", "messages"):
+                st.session_state.pop(key, None)
+            st.rerun()
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -139,17 +171,22 @@ for msg in st.session_state.messages:
         else:
             render_answer(msg["data"])
 
-# Handle new input.
-if prompt := st.chat_input("Ask a medical question…"):
+# Handle new input. The app answers only from uploaded documents, so the input is
+# disabled until at least one exists — asking with nothing indexed could only ever
+# produce an ungrounded answer, which is the one thing this system must not do.
+ready = bool(st.session_state.get("session_id"))
+# No banner when empty — the disabled input's placeholder already says what to do.
+placeholder = "Ask a question about your documents…" if ready else "Upload a document first…"
+if prompt := st.chat_input(placeholder, disabled=not ready):
     history = recent_history(st.session_state.messages)   # before appending current turn
-    # Route to the uploaded doc only when that source is selected.
-    use_upload = st.session_state.get("source", "").startswith("Uploaded")
-    session_id = st.session_state.get("session_id") if use_upload else None
+    # None means "search every uploaded document"; a filename scopes to just that one.
+    chosen = st.session_state.get("document")
+    document = None if chosen in (None, ALL_DOCUMENTS_LABEL) else chosen
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
     with st.chat_message("assistant"):
         with st.spinner("Searching and generating a grounded answer…"):
-            data = call_api(prompt, history, session_id)
+            data = call_api(prompt, history, st.session_state.get("session_id"), document)
         render_answer(data)
     st.session_state.messages.append({"role": "assistant", "data": data})

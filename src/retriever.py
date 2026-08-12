@@ -56,16 +56,24 @@ def semantic_retriever(store: Chroma):
     return store.as_retriever(search_kwargs={"k": config.TOP_K})
 
 
-def hybrid_retriever(store: Chroma, chunks: list) -> EnsembleRetriever:
+def hybrid_retriever(store: Chroma, chunks: list, where: dict | None = None) -> EnsembleRetriever:
     """Blend keyword (BM25) + semantic (vector) search.
 
     BM25Retriever builds an in-memory keyword index from the chunk *text*, so it
     needs the chunks themselves (not just their vectors). EnsembleRetriever runs
     BOTH retrievers and fuses their ranked lists (Reciprocal Rank Fusion), weighted
-    by BM25_WEIGHT / VECTOR_WEIGHT from config."""
+    by BM25_WEIGHT / VECTOR_WEIGHT from config.
+
+    `where` scopes the search to a subset of the store via a Chroma metadata
+    filter (e.g. {"source_filename": "doc1.pdf"}). BM25 has no filter concept, so
+    the caller passes the matching subset of `chunks` instead — which is why both
+    halves have to be narrowed together to stay consistent."""
     bm25 = BM25Retriever.from_documents(chunks)
     bm25.k = config.FETCH_K                                  # keyword candidates
-    semantic = store.as_retriever(search_kwargs={"k": config.FETCH_K})  # vector candidates
+    search_kwargs = {"k": config.FETCH_K}
+    if where:
+        search_kwargs["filter"] = where
+    semantic = store.as_retriever(search_kwargs=search_kwargs)           # vector candidates
     return EnsembleRetriever(
         retrievers=[bm25, semantic],
         weights=[config.BM25_WEIGHT, config.VECTOR_WEIGHT],
@@ -89,10 +97,12 @@ def with_reranker(base_retriever, encoder: HuggingFaceCrossEncoder | None = None
     )
 
 
-def get_retriever(store: Chroma, chunks: list, encoder: HuggingFaceCrossEncoder | None = None):
+def get_retriever(store: Chroma, chunks: list, encoder: HuggingFaceCrossEncoder | None = None,
+                  where: dict | None = None):
     """The production retriever for later phases: hybrid candidates, then reranked.
-    Fast-and-broad first pass (hybrid) → slow-and-precise final pass (reranker)."""
-    return with_reranker(hybrid_retriever(store, chunks), encoder=encoder)
+    Fast-and-broad first pass (hybrid) → slow-and-precise final pass (reranker).
+    `where` narrows the search to one document (see hybrid_retriever)."""
+    return with_reranker(hybrid_retriever(store, chunks, where=where), encoder=encoder)
 
 
 # ── Comparison demo ───────────────────────────────────────────────────────────

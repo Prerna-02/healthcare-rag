@@ -1,0 +1,26 @@
+# Keep the image small and the build fast. Nothing here is needed at runtime.
+
+.git/
+.github/
+__pycache__/
+*.pyc
+.ruff_cache/
+
+# Secrets never belong in an image — the key is injected as a Space secret at
+# runtime. Copying .env in would bake it into a layer, where anyone who can pull
+# the image can read it.
+.env
+
+# The deployed app is upload-only: it never reads the curated corpus or its
+# prebuilt vector store, so shipping either would be dead weight.
+docs/
+chroma_db/
+
+# Evaluation runs locally against Ollama and needs ragas, which is deliberately
+# absent from requirements.txt.
+eval/
+phase1_starter_code.py
+
+# Local dev only
+environment.yml
+.venv/
