@@ -26,6 +26,8 @@ ALL_DOCUMENTS_LABEL = "All uploaded documents"
 st.set_page_config(page_title="Healthcare Knowledge Navigator", page_icon="⚕️")
 
 
+
+
 def recent_history(messages: list, max_msgs: int = 4) -> list:
     """Build a compact {role, content} history from the last few turns, so the
     backend can resolve a follow-up like 'explain this' into a standalone question."""
@@ -173,9 +175,7 @@ for msg in st.session_state.messages:
 # disabled until at least one exists — asking with nothing indexed could only ever
 # produce an ungrounded answer, which is the one thing this system must not do.
 ready = bool(st.session_state.get("session_id"))
-if not ready:
-    st.info("⬅️ Upload a PDF in the sidebar to start asking questions about it.")
-
+# No banner when empty — the disabled input's placeholder already says what to do.
 placeholder = "Ask a question about your documents…" if ready else "Upload a document first…"
 if prompt := st.chat_input(placeholder, disabled=not ready):
     history = recent_history(st.session_state.messages)   # before appending current turn

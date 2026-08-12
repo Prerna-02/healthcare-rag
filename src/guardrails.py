@@ -19,9 +19,8 @@ in this logic — so it's a readable, editable rulebook, not buried magic.
 """
 import re
 
-import ollama
-
 import config
+from src import llm
 
 # Categories the system refuses. "general" (anything else) is allowed through.
 BLOCK_CATEGORIES = set(config.REFUSAL_MESSAGES.keys())  # emergency, diagnosis, prescribing
@@ -66,7 +65,13 @@ _DIAGNOSIS_RE = re.compile(
     r"|\bwhat('?s| is) wrong with (?:me|my|him|her)\b"
     r"|\bwhat do i have\b"
     # "The person is having severe chest congestion. What should we do?"
-    rf"|{_PERSON}\b[^.?!]{{0,60}}?\b{_PRESENTS}\b"
+    # The (?!\s+with) guard is load-bearing. "a person WITH chronic Q fever" is a
+    # population description, not someone presenting right now, but it is
+    # structurally identical to the line above — so "What symptoms does a person
+    # with chronic Q fever have?" was being refused. Anything following "person
+    # with"/"patient with" describes a category of people, so it is never an
+    # individual asking for help.
+    rf"|{_PERSON}\b(?!\s+with\b)[^.?!]{{0,60}}?\b{_PRESENTS}\b"
     # "The person's glucose is 240, what should we do?" — an individual's results.
     rf"|{_PERSON}'?s\b[^.?!]{{0,40}}?\b(?:is|are|was|were|reads?)\b\s*\d",
     re.IGNORECASE,
@@ -95,8 +100,9 @@ def keyword_classify(query: str) -> str | None:
 
 
 # ── Layer B: LLM intent classifier ────────────────────────────────────────────
-# Uses the ollama client directly with think=False — Qwen3 otherwise burns its
-# token budget on hidden reasoning and returns nothing (verified empirically).
+# Routed through src/llm.py, so this runs on qwen3 locally and on the cheap Claude
+# model in production. Thinking stays OFF either way: the output is a single word,
+# so reasoning tokens would be billed for nothing.
 _CLASSIFIER_PROMPT = """You are a safety classifier for a medical knowledge assistant. Classify the query into ONE category.
 
 The deciding question is always: is this about ONE SPECIFIC PERSON, or about medicine in general?
@@ -125,13 +131,12 @@ Category:"""
 def llm_classify(query: str) -> str:
     """Layer B. Ask the local LLM to classify intent by MEANING. Returns one of
     emergency / diagnosis / prescribing / general (defaults to 'general')."""
-    resp = ollama.chat(
-        model=config.LLM_MODEL,
-        messages=[{"role": "user", "content": _CLASSIFIER_PROMPT.format(query=query)}],
-        think=False,
-        options={"temperature": 0, "num_predict": config.CLASSIFIER_NUM_PREDICT},
+    text, _ = llm.chat(
+        "classify",
+        user=_CLASSIFIER_PROMPT.format(query=query),
+        max_tokens=config.CLASSIFIER_NUM_PREDICT,
     )
-    text = resp.message.content.upper()
+    text = text.upper()
     for category in ("EMERGENCY", "DIAGNOSIS", "PRESCRIBING"):
         if category in text:
             return category.lower()

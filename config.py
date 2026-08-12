@@ -1,9 +1,22 @@
+import os
 from pathlib import Path
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
 DOCS_DIR    = Path("./docs")
 CHROMA_DIR  = Path("./chroma_db")
 EVAL_DIR    = Path("./eval")
+
+# ── Which LLM backend to use ──────────────────────────────────────────────────
+# "ollama" runs qwen3:8b locally: free, offline, and the right choice while
+# developing. "claude" calls the Anthropic API: nothing to host, answers many
+# users at once, and costs money per question — the right choice in production.
+# This is a switch, NOT a fallback chain: whichever backend is selected handles
+# every call. Set LLM_PROVIDER=claude (plus ANTHROPIC_API_KEY) to deploy.
+#
+# The RAGAS judge in eval/evaluate.py deliberately stays on Ollama regardless.
+# It makes many calls per question, so pointing it at a paid API would burn the
+# budget for a number that is only meant to be directional anyway.
+LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "ollama").lower()
 
 # ── LLM — Ollama (local, no API key needed) ───────────────────────────────────
 # Requires Ollama running: https://ollama.com
@@ -14,11 +27,52 @@ EVAL_DIR    = Path("./eval")
 # an explicit, portable safeguard. (Note: a ChatOllama(think=...) kwarg is
 # silently ignored on this version, so we do NOT rely on it.)
 LLM_MODEL        = "qwen3:8b"
-LLM_TEMPERATURE  = 0       # 0 = deterministic: same question -> same answer
+LLM_TEMPERATURE  = 0       # 0 = deterministic: same question -> same answer.
+                           # OLLAMA ONLY. temperature was removed on Claude
+                           # Sonnet 5 / Opus 5 and sending it returns a 400, so
+                           # the Claude path never passes it.
 LLM_NUM_PREDICT  = 1024    # MAX tokens per answer (not forced — the model stops
                            # naturally when done). Generous so real answers finish;
                            # if one ever hits this cap, the chain flags it as
                            # possibly-incomplete rather than showing a silent half.
+
+# ── Claude (production backend) ───────────────────────────────────────────────
+# Different jobs, different models. Generation is where answer quality shows and
+# is worth paying for; the classifier emits ONE WORD and the follow-up rewriter
+# one sentence, so running those on the same model would be pure waste.
+CLAUDE_MODELS = {
+    "generate":      "claude-sonnet-5",   # the grounded answer
+    "classify":      "claude-haiku-4-5",  # safety category, one word out
+    "contextualize": "claude-haiku-4-5",  # follow-up -> standalone question
+}
+
+# Thinking depth for generation. Costs more (thinking bills as output tokens) but
+# is the reason to use a frontier model for medical synthesis at all. Only the
+# Claude 5 family accepts this parameter — it errors on Haiku 4.5, so llm.py
+# sends it per-model rather than globally.
+CLAUDE_EFFORT = "medium"
+
+# Claude counts thinking tokens against max_tokens, so a budget sized for the
+# visible answer alone truncates mid-sentence. LLM_NUM_PREDICT (1024) is far too
+# small once thinking is on.
+CLAUDE_MAX_TOKENS = 8000
+
+# USD per million tokens, (input, output). Used only to report what a run cost —
+# nothing bills off these numbers, but a wrong value here would quietly mislead,
+# so keep them in step with https://platform.claude.com/docs/en/pricing
+# NOTE: Sonnet 5 is on introductory pricing ($2/$10) through 2026-08-31; it
+# reverts to $3/$15 after that.
+CLAUDE_PRICING = {
+    "claude-sonnet-5":  (2.00, 10.00),
+    "claude-haiku-4-5": (1.00,  5.00),
+    "claude-opus-5":    (5.00, 25.00),
+}
+
+# ── Cost guard (production) ───────────────────────────────────────────────────
+# A live API key behind a public URL is an open-ended bill. These caps are the
+# difference between a demo and a surprise invoice.
+MAX_QUESTIONS_PER_SESSION = 25
+MAX_QUESTIONS_PER_DAY     = 300
 
 # ── Embeddings — HuggingFace (free, CPU-optimised) ────────────────────────────
 # Downloads automatically on first run (~22 MB, ~30 seconds)

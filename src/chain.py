@@ -11,7 +11,7 @@ Flow for every question (see src/guardrails.py for the safety pieces):
       ▼  (general)
       ▼  retriever.invoke()      hybrid (BM25+semantic) + cross-encoder rerank  [Phase 3]
       ▼  cross-encoder scores  → compute_confidence()
-      ▼  ollama.chat(think=False) with the medical system prompt (Layer C)
+      ▼  llm.chat("generate") with the medical system prompt (Layer C)
       ▼  assemble: answer + confidence + citations + staleness + conflict + disclaimer
 
 Run the interactive assistant:
@@ -25,7 +25,6 @@ import sys
 import tempfile
 from datetime import datetime
 
-import ollama
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_chroma import Chroma
 from langchain_community.cross_encoders import HuggingFaceCrossEncoder
@@ -34,6 +33,7 @@ from pypdf import PdfReader
 
 import config
 from src import guardrails
+from src import llm
 from src import retriever as R
 from src.ingest import is_current
 
@@ -69,26 +69,26 @@ def _relevance_scores(question: str, docs: list, encoder: HuggingFaceCrossEncode
     return [1.0 / (1.0 + math.exp(-float(s))) for s in raw]
 
 
-# ── Generation (Layer C, think=False) ─────────────────────────────────────────
+# ── Generation (Layer C) ──────────────────────────────────────────────────────
 
 def generate(question: str, context: str) -> tuple[str, bool]:
-    """Generate the grounded answer. think=False keeps Qwen3 from wasting its token
-    budget on hidden reasoning (verified in Phase 4 probing).
+    """Generate the grounded answer via whichever backend src/llm.py selects.
 
     Returns (answer, truncated). `truncated` is True if generation stopped because
-    it hit the length cap (done_reason == 'length') rather than finishing naturally
-    — so a cut-off answer is never silently presented as complete."""
-    resp = ollama.chat(
-        model=config.LLM_MODEL,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user",
-             "content": f"Context:\n{context}\n\nQuestion: {question}\n\nAnswer (with citations):"},
-        ],
-        think=False,
-        options={"temperature": config.LLM_TEMPERATURE, "num_predict": config.LLM_NUM_PREDICT},
+    it hit the token cap rather than finishing naturally — so a cut-off answer is
+    never silently presented as complete.
+
+    thinking=True is the one place reasoning is worth paying for: synthesising a
+    grounded answer across several retrieved passages is the whole job. On the
+    Ollama backend this flag is ignored (qwen3 thinking stays off, which Phase 4
+    established)."""
+    body, truncated = llm.chat(
+        "generate",
+        user=f"Context:\n{context}\n\nQuestion: {question}\n\nAnswer (with citations):",
+        system=SYSTEM_PROMPT,
+        thinking=True,
     )
-    return _strip_source_refs(resp.message.content.strip()), resp.done_reason == "length"
+    return _strip_source_refs(body), truncated
 
 
 # Source PDFs carry their own bibliography numbers like "(1)" or "(10, 11)" that the
@@ -152,6 +152,28 @@ def _publication_year(pdf_path: str, pages: list) -> tuple[str, str]:
 # We use it to suppress citations/warnings — there is no grounded answer to cite.
 _NO_ANSWER_MARKER = "sufficient evidence"
 
+# Below this many characters of real content, an answer is treated as a non-answer.
+_GROUNDED_MIN_CHARS = 120
+
+
+def _is_grounded(body: str) -> bool:
+    """True when the answer contains substantive content, not just the no-evidence line.
+
+    The old check was `marker not in body`, which broke the moment a model wrote a
+    PARTIAL answer: "here is what the context says about X ... I don't have
+    sufficient evidence for Y" is mostly a real, citable answer, but the substring
+    was present, so every citation, staleness warning and multi-source flag was
+    silently dropped. Careful models do this constantly, so the better the model,
+    the more often the citations vanished.
+
+    So: strip the sentences carrying the marker and ask whether anything
+    substantive remains."""
+    remaining = " ".join(
+        sentence for sentence in re.split(r"(?<=[.!?])\s+", body)
+        if _NO_ANSWER_MARKER not in sentence.lower()
+    ).strip()
+    return len(remaining) >= _GROUNDED_MIN_CHARS
+
 _CONTEXTUALIZE_PROMPT = """Given the conversation so far, rewrite the user's follow-up into a SELF-CONTAINED question that makes sense on its own (resolve pronouns like "this/it/that" using the history). If it is already self-contained, return it unchanged. Output ONLY the rewritten question, nothing else.
 
 Conversation so far:
@@ -168,14 +190,11 @@ def contextualize(question: str, history: list[dict] | None) -> str:
     if not history:
         return question
     hist = "\n".join(f"{h['role']}: {h['content']}" for h in history)
-    resp = ollama.chat(
-        model=config.LLM_MODEL,
-        messages=[{"role": "user",
-                   "content": _CONTEXTUALIZE_PROMPT.format(history=hist, question=question)}],
-        think=False,
-        options={"temperature": 0, "num_predict": 80},
+    rewritten, _ = llm.chat(
+        "contextualize",
+        user=_CONTEXTUALIZE_PROMPT.format(history=hist, question=question),
+        max_tokens=200,
     )
-    rewritten = resp.message.content.strip()
     return rewritten or question
 
 
@@ -322,7 +341,7 @@ class Assistant:
 
         # Output guardrails apply only when there IS a grounded answer — for an
         # "insufficient evidence" non-answer, citing sources would mislead.
-        grounded = _NO_ANSWER_MARKER not in body.lower()
+        grounded = _is_grounded(body)
         return {
             "blocked": False,
             "category": category,
