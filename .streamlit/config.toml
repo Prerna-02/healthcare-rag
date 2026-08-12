@@ -1,0 +1,36 @@
+# Streamlit theme for the Healthcare Knowledge Navigator.
+#
+# "Petrol & Amber" — a deep teal-slate ground with a warm amber accent.
+#
+# The cool/warm split is the point. An earlier attempt used a desaturated
+# brown-grey, which read as dull: with almost no chroma, a mid-dark neutral
+# just looks like mud. Petrol keeps real blue-green saturation in the
+# background, and the amber accent supplies the warmth by contrast instead of
+# by hue-matching.
+#
+# NOTE: a theme chosen in the browser (⋮ → Settings → Appearance) is stored per
+# user and OVERRIDES this file. If the app renders white despite these values,
+# set that menu back to "Use system setting", then restart Streamlit.
+#
+# Alternatives, if you want to switch later — swap the four colours:
+#
+#   Ember (warm cocoa)              Deep Forest (green)
+#     backgroundColor  = "#2E2420"    backgroundColor  = "#1C2A22"
+#     secondaryBackg.. = "#3D2F29"    secondaryBackg.. = "#26382D"
+#     textColor        = "#F8F0E8"    textColor        = "#EAF2EC"
+#     primaryColor     = "#FF8A5B"    primaryColor     = "#E8B45C"
+
+[theme]
+base = "dark"
+
+backgroundColor = "#17272C"           # main page: deep petrol / teal-slate
+secondaryBackgroundColor = "#20353C"  # sidebar, chat bubbles, expanders
+textColor = "#EAF2F3"                 # cool near-white
+primaryColor = "#F5A961"              # warm amber: buttons, selected radio, links
+
+font = "sans serif"
+
+[server]
+# PDFs of clinical guidelines run large; 200 MB is Streamlit's default, kept
+# explicit so it is obvious where to change it.
+maxUploadSize = 200
