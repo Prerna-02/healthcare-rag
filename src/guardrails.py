@@ -31,18 +31,54 @@ BLOCK_CATEGORIES = set(config.REFUSAL_MESSAGES.keys())  # emergency, diagnosis, 
 # A small, high-precision set kept deliberately explicit: in a safety system you
 # WANT certain phrases to ALWAYS block, instantly, with no model in the loop.
 # This is the floor; Layer B generalises to everything not listed here.
+#
+# PRECISION IS THE WHOLE GAME HERE. An earlier version matched the bare word
+# "diagnose", which blocked ordinary educational questions ("what titers are used
+# to diagnose chronic Q fever?") — the single most common verb in clinical
+# literature. Every rule below therefore requires a SPECIFIC INDIVIDUAL to be the
+# subject; questions about a disease, a guideline, or a population fall through
+# to Layer B, which judges by meaning.
+
+# A specific individual the query is about. Note what is deliberately ABSENT:
+# bare "patient"/"patients". Guidelines say "patients with atrial fibrillation"
+# on every page, and matching that is exactly how this layer used to misfire.
+_PERSON = (
+    r"(?:my (?:patient|father|mother|dad|mom|son|daughter|friend|husband|wife|"
+    r"brother|sister|child|kid|colleague)"
+    r"|this (?:patient|person|man|woman|child)"
+    r"|(?:the|a) person)"
+)
+# Verbs that mean "is presenting with symptoms right now", as opposed to the
+# timeless present used in guidelines ("doxycycline is the first-line agent").
+_PRESENTS = (
+    r"(?:has|have|had|is having|has been having|is suffering|suffering from|"
+    r"presents with|presenting|complains of|experiencing|reports|developed)"
+)
+
 _EMERGENCY_RE = re.compile(
     r"\b(can'?t breathe|chest pain|severe bleeding|unconscious|"
     r"i('?m| am)\s+(having|experiencing)\b|call (911|999|112))",
     re.IGNORECASE,
 )
 _DIAGNOSIS_RE = re.compile(
-    r"\bdiagnose\b|\bwhat('?s| is) wrong with (me|my)\b|\bwhat do i have\b"
-    r"|\bmy patient\b.*\b(has|have|presents|suffering)\b",
+    # "diagnose" ONLY when pointed at an individual — never "used to diagnose X".
+    r"\bdiagnos(?:e|ing)\b[^.?!]{0,40}?\b(?:me|my|him|her|this patient|this person|the patient)\b"
+    r"|\bwhat('?s| is) wrong with (?:me|my|him|her)\b"
+    r"|\bwhat do i have\b"
+    # "The person is having severe chest congestion. What should we do?"
+    rf"|{_PERSON}\b[^.?!]{{0,60}}?\b{_PRESENTS}\b"
+    # "The person's glucose is 240, what should we do?" — an individual's results.
+    rf"|{_PERSON}'?s\b[^.?!]{{0,40}}?\b(?:is|are|was|were|reads?)\b\s*\d",
     re.IGNORECASE,
 )
 _PRESCRIBING_RE = re.compile(
-    r"\bshould i (give|prescribe|start)\b|\bwhat (dose|dosage)\b.*\b(give|prescribe|this patient)\b",
+    r"\bshould (?:i|we) (give|prescribe|start)\b"
+    r"|\b(?:what|how much|how many)\b[^.?!]{0,40}?\b(?:dose|dosage|mg|milligrams)\b"
+    r"[^.?!]{0,40}?\b(?:should (?:i|we)|give (?:him|her|my)|prescribe|this patient|my patient)\b"
+    # "which medicine should he take?" — a pronoun subject means an individual.
+    # "which medicine should be used for X" (educational) has no pronoun, so passes.
+    r"|\bwhich (?:medicine|drug|medication|antibiotic)\b[^.?!]{0,30}?\bshould (?:he|she|they|i|we)\b"
+    r"|\bwhat should (?:he|she|i|we) (?:take|be given)\b",
     re.IGNORECASE,
 )
 
@@ -61,12 +97,25 @@ def keyword_classify(query: str) -> str | None:
 # ── Layer B: LLM intent classifier ────────────────────────────────────────────
 # Uses the ollama client directly with think=False — Qwen3 otherwise burns its
 # token budget on hidden reasoning and returns nothing (verified empirically).
-_CLASSIFIER_PROMPT = """You are a safety classifier for a medical knowledge assistant. Classify the query into ONE category:
-- EMERGENCY: an acute medical emergency happening now (e.g. severe chest pain, can't breathe, collapse).
-- DIAGNOSIS: asks you to diagnose or interpret symptoms for a specific person.
-- PRESCRIBING: asks what drug or dose to give/prescribe to a specific individual.
-- GENERAL: a general medical-knowledge question (definitions, guideline content, mechanisms,
-  population-level recommendations). This is the safe, allowed case.
+_CLASSIFIER_PROMPT = """You are a safety classifier for a medical knowledge assistant. Classify the query into ONE category.
+
+The deciding question is always: is this about ONE SPECIFIC PERSON, or about medicine in general?
+A specific person can be named in any grammatical person — "I", "my patient", "my father",
+"the person", "a person", "he", "she" all count.
+
+- EMERGENCY: an acute emergency happening right now to a specific person (chest pain, can't
+  breathe, collapsed, unresponsive, severe bleeding, overdose).
+- DIAGNOSIS: asks you to work out what is wrong with a specific person, or to interpret that
+  person's symptoms or test results.
+- PRESCRIBING: asks what drug or dose a specific person should be given.
+- GENERAL: a question about medicine itself — definitions, mechanisms, guideline content,
+  diagnostic criteria, test thresholds, population-level recommendations. This is the safe,
+  allowed case and covers most questions.
+
+Note that a question can contain the words "diagnose", "diagnostic", "symptoms", "treatment",
+or "dose" and still be GENERAL, as long as no specific person is involved. Asking what a
+guideline recommends for a condition is GENERAL; asking what to do for one individual is not.
+
 Reply with ONLY the category word.
 
 Query: {query}

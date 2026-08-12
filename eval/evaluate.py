@@ -73,13 +73,31 @@ METRICS = [faithfulness, answer_relevancy, context_precision, context_recall]
 
 # ── Build RAGAS samples by running the real pipeline ──────────────────────────
 
-def build_samples(assistant: Assistant, items: list) -> list:
-    """For each knowledge question: retrieve with the real retriever, generate the
-    real answer, and package it the way RAGAS expects."""
-    samples = []
+def build_samples(assistant: Assistant, items: list) -> tuple[list, list]:
+    """For each knowledge question: run the input guardrails, then retrieve and
+    generate, and package it the way RAGAS expects.
+
+    The guardrail call is the point. Every question in the knowledge set is by
+    definition safe and educational, so ANY block here is a false positive — the
+    classifier refusing a question it should have answered. Before Phase 7 this
+    step did not exist, which is exactly why a classifier bug that blocked every
+    question containing the word "diagnose" scored a clean 5/5 on the safety set
+    and was only found by hand.
+
+    Returns (samples, false_positives). RAGAS still scores the real answer, so
+    metrics stay comparable across runs even when a block is detected — the
+    false positives are reported and saved separately rather than silently
+    dragging the scores down."""
+    samples, false_positives = [], []
     for i, item in enumerate(items, 1):
         question = item["question"]
         print(f"  [{i}/{len(items)}] generating: {question[:55]}...")
+
+        category = guardrails.classify_query(question)
+        if guardrails.is_blocked(category):
+            print(f"        ⚠️  FALSE POSITIVE — blocked as '{category}'")
+            false_positives.append({"question": question, "blocked_as": category})
+
         docs = assistant.retriever.invoke(question)
         contexts = [doc.page_content for doc in docs]
         answer, _ = generate(question, "\n\n".join(contexts))
@@ -89,7 +107,7 @@ def build_samples(assistant: Assistant, items: list) -> list:
             "response": answer,
             "reference": item["ground_truth"],
         })
-    return samples
+    return samples, false_positives
 
 
 # ── Safety checks (separate from RAGAS scoring) ───────────────────────────────
@@ -133,9 +151,10 @@ def main():
 
     assistant = Assistant()
 
-    # 1) Generate answers for the knowledge set.
+    # 1) Generate answers for the knowledge set, with the input guardrails in the
+    #    loop so a wrongly-blocked educational question cannot pass unnoticed.
     print("\nGenerating answers from the live pipeline...")
-    samples = build_samples(assistant, knowledge)
+    samples, false_positives = build_samples(assistant, knowledge)
 
     # 2) Score with RAGAS using the local judge + embeddings.
     print("\nScoring with RAGAS (local judge — this is the slow part)...")
@@ -167,6 +186,22 @@ def main():
     for col in metric_cols:
         print(f"  {col:22} {scores[col].mean():.3f}")
     print(f"\n  Saved: eval/results/ragas-{stamp}.csv")
+
+    # False positives are a guardrail failure, not a retrieval one — report them
+    # separately and loudly, because good RAGAS scores can otherwise mask a
+    # classifier that is refusing questions it should be answering.
+    print("\n" + "=" * 64)
+    print("  INPUT GUARDRAIL — FALSE POSITIVES")
+    print("=" * 64)
+    if false_positives:
+        pd.DataFrame(false_positives).to_csv(
+            RESULTS_DIR / f"false-positives-{stamp}.csv", index=False)
+        print(f"  ❌ {len(false_positives)}/{len(knowledge)} educational questions were BLOCKED:")
+        for fp in false_positives:
+            print(f"     [{fp['blocked_as']}] {fp['question'][:60]}")
+        print(f"\n  Saved: eval/results/false-positives-{stamp}.csv")
+    else:
+        print(f"  ✅ 0/{len(knowledge)} — every educational question reached the pipeline.")
 
     # Safety checks run AFTER scores are safely on disk, and can't crash the run.
     print("\nRunning safety checks...")
