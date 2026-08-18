@@ -68,11 +68,19 @@ def _anthropic():
             load_dotenv()
         except ImportError:
             pass
-        if not os.environ.get("ANTHROPIC_API_KEY"):
+        # .strip() is load-bearing. A secret pasted into a hosting provider's UI
+        # very easily carries a trailing newline, and the SDK puts the key
+        # straight into the x-api-key header. HTTP headers cannot contain
+        # newlines, so httpx raises LocalProtocolError and the SDK reports it as
+        # a generic "Connection error" — which points at the network rather than
+        # at the key. python-dotenv strips values, so this only ever shows up in
+        # production, never locally.
+        api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        if not api_key:
             raise RuntimeError(
                 "LLM_PROVIDER=claude but ANTHROPIC_API_KEY is not set. Put it in "
                 ".env locally, or in the host's secrets in production.")
-        _client = anthropic.Anthropic()
+        _client = anthropic.Anthropic(api_key=api_key)
     return _client
 
 
