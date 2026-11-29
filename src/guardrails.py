@@ -19,6 +19,8 @@ in this logic — so it's a readable, editable rulebook, not buried magic.
 """
 import re
 
+from langfuse import get_client, observe
+
 import config
 from src import llm
 
@@ -101,8 +103,10 @@ _PRESCRIBING_RE = re.compile(
 )
 
 
+@observe(name="keyword-rules", as_type="guardrail", capture_input=False)
 def keyword_classify(query: str) -> str | None:
     """Layer A. Return a block category if a known pattern matches, else None."""
+    get_client().update_current_span(input=query)
     if _EMERGENCY_RE.search(query):
         return "emergency"
     if _DIAGNOSIS_RE.search(query):
@@ -141,10 +145,12 @@ Query: {query}
 Category:"""
 
 
+@observe(name="safety-classifier", as_type="generation", capture_input=False)
 def llm_classify(query: str) -> str:
     """Layer B. Ask the LLM to classify intent by MEANING. Returns one of
     emergency / diagnosis / prescribing / general, or 'unclear' (blocked) when
     the reply names none of them."""
+    get_client().update_current_generation(input=query)
     text, _ = llm.chat(
         "classify",
         user=_CLASSIFIER_PROMPT.format(query=query),

@@ -6,6 +6,7 @@ fakes, so these tests check our wiring, not model quality.
 import fitz  # pymupdf, used only to make small test PDFs
 import pytest
 from langchain_community.cross_encoders import BaseCrossEncoder
+from langchain_core.documents import Document
 from langchain_core.embeddings import FakeEmbeddings
 
 from src import chain, guardrails
@@ -71,3 +72,22 @@ def test_original_question_is_safety_checked_before_rewrite(monkeypatch):
 
     assert result["blocked"] is True
     assert result["category"] == "diagnosis"
+
+
+# ── Tracing privacy: uploaded document text must never be put in a trace ──────
+
+SECRET = "patient-identifying chunk text"
+
+
+def test_retrieval_trace_has_no_document_text():
+    doc = Document(page_content=SECRET, metadata={"source_filename": "a.pdf", "page": 2})
+    refs = chain._chunk_refs([doc], [0.91234])
+    assert refs == [{"file": "a.pdf", "page": 3, "score": 0.912}]
+
+
+def test_answer_trace_drops_citation_snippets():
+    result = chain.empty_result("an answer")
+    result["citations"] = [{"title": "Guide", "page": 4, "snippet": SECRET}]
+    summary = chain._trace_output(result)
+    assert SECRET not in str(summary)
+    assert summary["sources"] == ["Guide p.4"]

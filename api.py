@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import date
 
 from fastapi import FastAPI, File, UploadFile
+from langfuse import get_client, propagate_attributes
 from pydantic import BaseModel
 
 import config
@@ -34,6 +35,7 @@ async def lifespan(_app: FastAPI):
     _state["assistant"] = Assistant(load_corpus=False)
     print("Assistant ready — API is live.")
     yield
+    get_client().shutdown()     # send traces still buffered before the process exits
     _state.clear()
     _sessions.clear()
 
@@ -164,8 +166,11 @@ def query(req: QueryRequest):
         retriever = session["retrievers"].get(req.document or ALL_DOCUMENTS)
 
     history = [{"role": t.role, "content": t.content} for t in req.history]
-    result = _state["assistant"].answer_structured(question, history=history,
-                                                   retriever=retriever)
+    # session_id groups one visitor's questions in Langfuse's Sessions view.
+    with propagate_attributes(session_id=req.session_id,
+                              metadata={"provider": config.LLM_PROVIDER}):
+        result = _state["assistant"].answer_structured(question, history=history,
+                                                       retriever=retriever)
     # Count only questions that actually reached a model. A refusal from the input
     # guardrails costs nothing, so charging it against the user's allowance would
     # punish them for the system working correctly.

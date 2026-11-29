@@ -30,6 +30,7 @@ from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_chroma import Chroma
 from langchain_community.cross_encoders import HuggingFaceCrossEncoder
 from langchain_community.document_loaders import PyPDFLoader
+from langfuse import get_client, observe
 from pypdf import PdfReader
 
 import config
@@ -72,6 +73,7 @@ def _relevance_scores(question: str, docs: list, encoder: HuggingFaceCrossEncode
 
 # ── Generation (Layer C) ──────────────────────────────────────────────────────
 
+@observe(name="generate", as_type="generation", capture_input=False, capture_output=False)
 def generate(question: str, context: str) -> tuple[str, bool]:
     """Generate the grounded answer via whichever backend src/llm.py selects.
 
@@ -89,7 +91,11 @@ def generate(question: str, context: str) -> tuple[str, bool]:
         system=SYSTEM_PROMPT,
         thinking=True,
     )
-    return _strip_source_refs(body), truncated
+    answer = _strip_source_refs(body)
+    # The context is uploaded document text, so the trace records only the question.
+    get_client().update_current_generation(input={"question": question}, output=answer,
+                                           metadata={"truncated": truncated})
+    return answer, truncated
 
 
 # Source PDFs carry their own bibliography numbers like "(1)" or "(10, 11)" that the
@@ -184,12 +190,16 @@ Follow-up: {question}
 Self-contained question:"""
 
 
+@observe(name="contextualize", as_type="generation", capture_input=False)
 def contextualize(question: str, history: list[dict] | None) -> str:
     """Turn a follow-up ('explain this in detail') into a standalone question using
     recent turns, so retrieval has real terms to match. Returns the original if
     there's no history. One cheap think=False call."""
     if not history:
         return question
+    # Role-labelled turns, the shape Langfuse's Sessions view uses to link a conversation.
+    get_client().update_current_generation(
+        input=[*history, {"role": "user", "content": question}])
     hist = "\n".join(f"{h['role']}: {h['content']}" for h in history)
     rewritten, _ = llm.chat(
         "contextualize",
@@ -197,6 +207,34 @@ def contextualize(question: str, history: list[dict] | None) -> str:
         max_tokens=200,
     )
     return rewritten or question
+
+
+# ── Tracing (Phase 11) ────────────────────────────────────────────────────────
+# Traces leave the app (Langfuse Cloud), and uploads are medical documents, so
+# what goes into a trace is chosen here rather than captured automatically: where
+# each chunk came from and how well it matched, never the chunk text itself.
+
+def _chunk_refs(docs: list, scores: list[float]) -> list[dict]:
+    return [{"file": d.metadata.get("source_filename"),
+             "page": (d.metadata.get("page") or 0) + 1,
+             "score": round(s, 3)} for d, s in zip(docs, scores)]
+
+
+def _trace_output(result: dict) -> dict:
+    """The pipeline result minus citation snippets, which are document text."""
+    summary = {k: result[k] for k in ("answer", "blocked", "category", "confidence_level",
+                                      "confidence_score", "truncated", "resolved_question")}
+    summary["sources"] = [f"{c['title']} p.{c['page']}" for c in result["citations"]]
+    return summary
+
+
+@observe(name="retrieve", as_type="retriever", capture_input=False, capture_output=False)
+def _retrieve(retriever, question: str, encoder) -> tuple[list, list[float]]:
+    """Hybrid search + rerank, then the cross-encoder relevance of each final chunk."""
+    docs = retriever.invoke(question)
+    scores = _relevance_scores(question, docs, encoder)
+    get_client().update_current_span(input=question, output=_chunk_refs(docs, scores))
+    return docs, scores
 
 
 # ── The assistant ─────────────────────────────────────────────────────────────
@@ -313,9 +351,19 @@ class Assistant:
         return {"retrievers": retrievers, "documents": documents,
                 "n_chunks": len(all_chunks), "store": store}
 
+    @observe(name="rag-query", capture_input=False, capture_output=False)
     def answer_structured(self, question: str, history: list[dict] | None = None,
                           retriever=None) -> dict:
-        """The single source of truth. Returns the answer + all guardrail outputs
+        """The single source of truth (see _answer), traced as one 'rag-query'. The
+        trace input/output are set explicitly so no document text leaks into them."""
+        result = self._answer(question, history, retriever)
+        get_client().update_current_span(
+            input={"question": question, "history_turns": len(history or [])},
+            output=_trace_output(result))
+        return result
+
+    def _answer(self, question: str, history: list[dict] | None, retriever) -> dict:
+        """Returns the answer + all guardrail outputs
         as plain data — the API serialises this to JSON; the CLI formats it to text.
         `history` (recent turns) lets a follow-up be rewritten into a standalone query.
         `retriever` overrides the default corpus retriever (e.g. a session/upload one)."""
@@ -334,18 +382,21 @@ class Assistant:
 
         # Resolve follow-ups ('explain this') into a standalone question, then run
         # retrieval and generation on the resolved intent.
-        resolved = question if category else contextualize(question, history)
+        resolved = question if category or not history else contextualize(question, history)
         rewritten = resolved if resolved != question else None
 
         # INPUT guardrails (Layer A + B) — refuse before spending any retrieval/LLM.
-        category = category or guardrails.classify_query(resolved)
+        # Without a rewrite, Layer A has already checked this exact text, so only the
+        # meaning-based Layer B is left to run.
+        if not category:
+            category = (guardrails.classify_query(resolved) if rewritten
+                        else guardrails.llm_classify(resolved))
         if guardrails.is_blocked(category):
             return empty_result(guardrails.refusal_message(category),
                                  blocked=True, category=category, resolved=rewritten)
 
         # Retrieve (Phase 3 hybrid + rerank) and score confidence from real relevance.
-        docs = retriever.invoke(resolved)
-        scores = _relevance_scores(resolved, docs, self.encoder)
+        docs, scores = _retrieve(retriever, resolved, self.encoder)
         level, avg = guardrails.compute_confidence(scores)
 
         # Generate the grounded answer (Layer C) on the resolved question.
@@ -411,3 +462,4 @@ if __name__ == "__main__":
             break
         if question:
             print(f"\n{assistant.answer(question)}\n" + "─" * 64)
+    get_client().flush()   # send any traces still buffered before the script exits

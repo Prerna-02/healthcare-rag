@@ -26,6 +26,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_huggingface import HuggingFaceEmbeddings
+from langfuse import get_client
 from ragas import EvaluationDataset, evaluate
 from ragas.embeddings import LangchainEmbeddingsWrapper
 from ragas.llms import LangchainLLMWrapper
@@ -214,6 +215,8 @@ def main():
         print(f"\n  Saved: eval/results/safety-{stamp}.csv")
     except Exception as exc:  # never let a safety-check bug discard the RAGAS scores
         print(f"  ⚠️ safety checks failed ({exc}) — RAGAS scores above are still saved.")
+
+    get_client().flush()   # send buffered traces before the script exits
 
 
 if __name__ == "__main__":
