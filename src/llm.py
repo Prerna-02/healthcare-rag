@@ -28,6 +28,7 @@ CLAUDE GOTCHAS HANDLED HERE (each one is a 400, or a silent truncation)
 import os
 
 import ollama
+from langfuse import get_client
 
 import config
 
@@ -40,21 +41,14 @@ _CLAUDE_5_FAMILY = {
 
 _client = None
 
-# Token usage from the most recent Claude call. Module-level rather than part of
-# the return value, so the three call sites keep their simple (text, truncated)
-# signature — cost reporting is observability, not something callers act on.
-LAST_USAGE: dict = {}
 
-
-def cost_usd(model: str, usage: dict) -> float:
-    """Dollar cost of one call. Returns 0.0 for models with no price on file
-    rather than guessing, so an unpriced model shows as free instead of wrong."""
-    rates = config.CLAUDE_PRICING.get(model)
-    if not rates or not usage:
-        return 0.0
-    price_in, price_out = rates
-    return (usage.get("input_tokens", 0) * price_in
-            + usage.get("output_tokens", 0) * price_out) / 1_000_000
+def _record(model: str, usage: dict, **params) -> None:
+    """Attach model, token counts and settings to the generation the CALLER opened
+    (generate / safety-classifier / contextualize). Langfuse turns the tokens into
+    cost from its own up-to-date price list, which replaced the hand-kept price
+    table that had gone stale. Does nothing when tracing is off."""
+    get_client().update_current_generation(model=model, usage_details=usage,
+                                           model_parameters=params)
 
 
 def _anthropic():
@@ -63,11 +57,6 @@ def _anthropic():
     global _client
     if _client is None:
         import anthropic
-        try:                                   # optional: local .env for dev
-            from dotenv import load_dotenv
-            load_dotenv()
-        except ImportError:
-            pass
         # .strip() is load-bearing. A secret pasted into a hosting provider's UI
         # very easily carries a trailing newline, and the SDK puts the key
         # straight into the x-api-key header. HTTP headers cannot contain
@@ -94,6 +83,8 @@ def _ollama_chat(model: str, system: str | None, user: str,
         model=model, messages=messages, think=False,
         options={"temperature": temperature, "num_predict": max_tokens},
     )
+    _record(model, {"input": resp.prompt_eval_count or 0, "output": resp.eval_count or 0},
+            max_tokens=max_tokens, temperature=temperature)
     return resp.message.content.strip(), resp.done_reason == "length"
 
 
@@ -127,16 +118,12 @@ def _claude_chat(model: str, system: str | None, user: str,
             f"Claude declined this request (category="
             f"{getattr(detail, 'category', 'unknown')}).")
 
-    LAST_USAGE.clear()
-    LAST_USAGE.update(
-        model=model,
-        input_tokens=resp.usage.input_tokens,
-        output_tokens=resp.usage.output_tokens,
-        # Thinking tokens are billed as output, so a large output_tokens on a
-        # short visible answer is reasoning spend, not a verbose reply.
-        cache_read=getattr(resp.usage, "cache_read_input_tokens", 0) or 0,
-    )
-    LAST_USAGE["cost_usd"] = cost_usd(model, LAST_USAGE)
+    # Thinking tokens are billed as output, so a large output count on a short
+    # visible answer is reasoning spend, not a verbose reply.
+    _record(model, {"input": resp.usage.input_tokens, "output": resp.usage.output_tokens,
+                    "cache_read_input_tokens":
+                        getattr(resp.usage, "cache_read_input_tokens", 0) or 0},
+            max_tokens=max_tokens, thinking=thinking, effort=effort)
 
     text = "".join(b.text for b in resp.content if b.type == "text").strip()
     return text, resp.stop_reason == "max_tokens"

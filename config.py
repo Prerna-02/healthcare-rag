@@ -1,6 +1,14 @@
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+# Load .env once, here, because every module imports config first. Langfuse reads
+# its keys from the environment the first time it is used, so a later load would
+# leave tracing switched off. In the container there is no .env (secrets come from
+# the host), and this is a no-op.
+load_dotenv()
+
 # ── Paths ─────────────────────────────────────────────────────────────────────
 DOCS_DIR    = Path("./docs")
 CHROMA_DIR  = Path("./chroma_db")
@@ -56,17 +64,6 @@ CLAUDE_EFFORT = "medium"
 # visible answer alone truncates mid-sentence. LLM_NUM_PREDICT (1024) is far too
 # small once thinking is on.
 CLAUDE_MAX_TOKENS = 8000
-
-# USD per million tokens, (input, output). Used only to report what a run cost —
-# nothing bills off these numbers, but a wrong value here would quietly mislead,
-# so keep them in step with https://platform.claude.com/docs/en/pricing
-# NOTE: Sonnet 5 is on introductory pricing ($2/$10) through 2026-08-31; it
-# reverts to $3/$15 after that.
-CLAUDE_PRICING = {
-    "claude-sonnet-5":  (2.00, 10.00),
-    "claude-haiku-4-5": (1.00,  5.00),
-    "claude-opus-5":    (5.00, 25.00),
-}
 
 # ── Cost guard (production) ───────────────────────────────────────────────────
 # A live API key behind a public URL is an open-ended bill. These caps are the

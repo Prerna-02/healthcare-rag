@@ -33,3 +33,6 @@ requests==2.32.3
 
 # Config
 python-dotenv==1.1.0
+
+# Tracing (Phase 11). Switches itself off when no LANGFUSE_* keys are set.
+langfuse==5.2.0
