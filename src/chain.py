@@ -23,6 +23,7 @@ import os
 import re
 import sys
 import tempfile
+import uuid
 from datetime import datetime
 
 from langchain.text_splitter import RecursiveCharacterTextSplitter
@@ -255,7 +256,8 @@ class Assistant:
         """Ingest one or MORE uploaded PDFs into an in-memory vector store (never
         persisted, never mixed into the curated corpus).
 
-        Returns {"retrievers": {...}, "documents": [...], "n_chunks": int}, where
+        Returns {"retrievers": {...}, "documents": [...], "n_chunks": int, "store": Chroma},
+        where `store` is kept so the caller can delete the session's vectors, and
         `retrievers` maps ALL_DOCUMENTS -> a retriever over everything, plus one
         entry per filename scoped to that file alone. Previously every upload was
         merged into a single index with no way to address one document, so asking
@@ -299,12 +301,17 @@ class Assistant:
                               "is_current": fresh})
 
         # No persist_directory -> ChromaDB keeps this index in memory only.
-        store = Chroma.from_documents(all_chunks, self.embeddings)
+        # The unique collection name is load-bearing: without one, every in-memory
+        # store in this process shares ONE collection ("langchain"), so one
+        # visitor's uploads appeared in another visitor's search results.
+        store = Chroma.from_documents(all_chunks, self.embeddings,
+                                      collection_name=f"upload-{uuid.uuid4().hex}")
         retrievers = {ALL_DOCUMENTS: R.get_retriever(store, all_chunks, encoder=self.encoder)}
         for filename, chunks in per_file.items():
             retrievers[filename] = R.get_retriever(
                 store, chunks, encoder=self.encoder, where={"source_filename": filename})
-        return {"retrievers": retrievers, "documents": documents, "n_chunks": len(all_chunks)}
+        return {"retrievers": retrievers, "documents": documents,
+                "n_chunks": len(all_chunks), "store": store}
 
     def answer_structured(self, question: str, history: list[dict] | None = None,
                           retriever=None) -> dict:
@@ -319,13 +326,19 @@ class Assistant:
             # rather than falling back to an ungrounded answer.
             return empty_result(
                 "No documents are indexed yet. Upload a PDF to ask questions about it.")
-        # Resolve follow-ups ('explain this') into a standalone question first, then
-        # run everything (guardrails, retrieval, generation) on the resolved intent.
-        resolved = contextualize(question, history)
+        # Layer A on the user's OWN words first. The follow-up rewriter can drop the
+        # very detail that makes a question unsafe ("my patient"), so checking only
+        # its output let reworded unsafe questions through. A hit also saves the
+        # rewrite call.
+        category = guardrails.keyword_classify(question)
+
+        # Resolve follow-ups ('explain this') into a standalone question, then run
+        # retrieval and generation on the resolved intent.
+        resolved = question if category else contextualize(question, history)
         rewritten = resolved if resolved != question else None
 
         # INPUT guardrails (Layer A + B) — refuse before spending any retrieval/LLM.
-        category = guardrails.classify_query(resolved)
+        category = category or guardrails.classify_query(resolved)
         if guardrails.is_blocked(category):
             return empty_result(guardrails.refusal_message(category),
                                  blocked=True, category=category, resolved=rewritten)

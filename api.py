@@ -46,7 +46,16 @@ def _sweep_expired() -> None:
     which is enough for a single-process app and needs no background task."""
     cutoff = time.monotonic() - SESSION_TTL_SECONDS
     for sid in [s for s, v in _sessions.items() if v["last_used"] < cutoff]:
-        del _sessions[sid]
+        _drop(sid)
+
+
+def _drop(session_id: str) -> bool:
+    """Forget a session AND delete its vectors. Removing the dict entry alone left
+    every chunk sitting in Chroma, so "Clear documents" did not actually clear."""
+    session = _sessions.pop(session_id, None)
+    if session:
+        session["store"].delete_collection()
+    return session is not None
 
 
 def _touch(session_id: str) -> dict | None:
@@ -120,6 +129,7 @@ def upload(files: list[UploadFile] = File(...)):
     built = _state["assistant"].build_session_retriever(payload)
     session_id = uuid.uuid4().hex
     _sessions[session_id] = {"retrievers": built["retrievers"],
+                             "store": built["store"],
                              "documents": built["documents"],
                              "last_used": time.monotonic(),
                              "questions": 0}
@@ -130,8 +140,7 @@ def upload(files: list[UploadFile] = File(...)):
 @app.delete("/session/{session_id}")
 def clear_session(session_id: str):
     """Purge an upload session immediately, rather than waiting out the TTL."""
-    existed = _sessions.pop(session_id, None) is not None
-    return {"cleared": existed}
+    return {"cleared": _drop(session_id)}
 
 
 @app.post("/query")

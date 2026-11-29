@@ -53,14 +53,33 @@ def call_api(question: str, history: list | None = None, session_id: str | None 
                              timeout=300)
         resp.raise_for_status()
         return resp.json()
+    except requests.exceptions.HTTPError as exc:
+        # The backend answered, but with an error. Saying "couldn't reach the
+        # backend" here sent debugging after the network instead of the bug.
+        return {"error": f"The server hit an error while answering "
+                         f"(HTTP {exc.response.status_code}). Please try again or "
+                         f"rephrase the question."}
     except requests.exceptions.RequestException:
         return None
+
+
+def _delete_session() -> None:
+    """Ask the backend to delete this visitor's uploaded documents, if any."""
+    if st.session_state.get("session_id"):
+        try:
+            requests.delete(f"{API_URL}/session/{st.session_state.session_id}", timeout=30)
+        except requests.exceptions.RequestException:
+            pass        # the TTL will collect it anyway
 
 
 def render_answer(data: dict | None) -> None:
     if data is None:
         st.error(f"Couldn't reach the backend at {API_URL}. "
                  "Is it running?  `uvicorn api:app --port 8000`")
+        return
+
+    if data.get("error"):
+        st.error(data["error"])
         return
 
     if data.get("blocked"):
@@ -121,6 +140,7 @@ with st.sidebar:
         # Re-index only when the set of files changes (added/removed).
         if st.session_state.get("uploaded_names") != names:
             with st.spinner(f"Indexing {len(uploads)} document(s)…"):
+                _delete_session()   # the new upload replaces the old session
                 try:
                     files = [("files", (f.name, f.getvalue(), "application/pdf")) for f in uploads]
                     resp = requests.post(f"{API_URL}/upload", files=files, timeout=600)
@@ -150,12 +170,7 @@ with st.sidebar:
                 st.caption(f"**{d['filename']}** · {d['n_chunks']} chunks · {shown}{stale}")
 
         if st.button("Clear documents"):
-            if st.session_state.get("session_id"):
-                try:
-                    requests.delete(f"{API_URL}/session/{st.session_state.session_id}",
-                                    timeout=30)
-                except requests.exceptions.RequestException:
-                    pass        # the TTL will collect it anyway
+            _delete_session()
             for key in ("session_id", "uploaded_names", "documents", "document", "messages"):
                 st.session_state.pop(key, None)
             st.rerun()

@@ -121,6 +121,12 @@ REFUSAL_MESSAGES = {
         "🚫 This system cannot recommend a medication or dose for an individual "
         "patient. Prescribing decisions must be made by a qualified clinician."
     ),
+    # The safety classifier gave a reply it could not read. Blocking is the safe
+    # default; asking for a rephrase usually gets a readable classification.
+    "unclear": (
+        "🚫 This question couldn't be safety-checked, so it wasn't answered. "
+        "Please rephrase it as a general question about medicine or the guideline."
+    ),
 }
 
 # Stamped on every generated answer (refusals are themselves safe, so they skip it).

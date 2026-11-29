@@ -27,9 +27,33 @@ jobs:
         run: python -m pip install --upgrade pip ruff
 
       - name: Syntax check (py_compile)
-        run: python -m compileall -q config.py phase1_starter_code.py app.py src eval
+        run: python -m compileall -q config.py phase1_starter_code.py api.py app.py src eval tests
 
       - name: Lint (pyflakes + syntax rules)
         # F = pyflakes (undefined names, unused imports), E9 = syntax errors.
         # Formatting rules (line length etc.) are intentionally not enforced yet.
         run: ruff check --select F,E9 .
+
+  test:
+    # Unit tests use fake embeddings and a stubbed LLM, so no model is downloaded
+    # and no Ollama or API key is needed. They check our logic, not model quality.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        # CPU-only torch first: the default Linux wheel bundles GPU libraries and
+        # is several GB, none of which these tests use.
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt pytest
+
+      - name: Run tests
+        run: python -m pytest -q
