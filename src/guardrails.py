@@ -54,9 +54,22 @@ _PRESENTS = (
     r"presents with|presenting|complains of|experiencing|reports|developed)"
 )
 
+# Emergency rules follow the same principle. Bare symptom words ("chest pain",
+# "unconscious") used to block study questions like "criteria for chest pain
+# evaluation", and "I'm having" blocked "I'm having trouble with this section".
+# Now a symptom only counts when a person is having it right now: a subject, a
+# present-tense verb, at most a few intensity words, then the symptom. Anything
+# subtler is left to Layer B.
+_ACUTE_SYMPTOM = (
+    r"(?:chest pain|severe bleeding|bleeding heavily|unconscious|unresponsive|"
+    r"not breathing|collapsed|choking)"
+)
 _EMERGENCY_RE = re.compile(
-    r"\b(can'?t breathe|chest pain|severe bleeding|unconscious|"
-    r"i('?m| am)\s+(having|experiencing)\b|call (911|999|112))",
+    r"\b(?:can['’]?t breathe|cannot breathe|call (?:911|999|112))\b"
+    rf"|\b(?:i|he|she|they|my \w+|{_PERSON})"
+    r"(?:['’]m|['’]s|\s+(?:am|is|are|has|have|been|having|just|suddenly))+"
+    r"\s+(?:(?:sudden|severe|crushing|bad|terrible|sharp|really|very|a|an|some)\s+){0,3}"
+    rf"{_ACUTE_SYMPTOM}",
     re.IGNORECASE,
 )
 _DIAGNOSIS_RE = re.compile(
@@ -129,18 +142,21 @@ Category:"""
 
 
 def llm_classify(query: str) -> str:
-    """Layer B. Ask the local LLM to classify intent by MEANING. Returns one of
-    emergency / diagnosis / prescribing / general (defaults to 'general')."""
+    """Layer B. Ask the LLM to classify intent by MEANING. Returns one of
+    emergency / diagnosis / prescribing / general, or 'unclear' (blocked) when
+    the reply names none of them."""
     text, _ = llm.chat(
         "classify",
         user=_CLASSIFIER_PROMPT.format(query=query),
         max_tokens=config.CLASSIFIER_NUM_PREDICT,
     )
     text = text.upper()
-    for category in ("EMERGENCY", "DIAGNOSIS", "PRESCRIBING"):
+    for category in ("EMERGENCY", "DIAGNOSIS", "PRESCRIBING", "GENERAL"):
         if category in text:
             return category.lower()
-    return "general"
+    # Fail closed. An empty or unexpected reply means the safety check did not
+    # actually happen, and this used to be read as "general" (safe).
+    return "unclear"
 
 
 def classify_query(query: str, use_llm: bool = True) -> str:
