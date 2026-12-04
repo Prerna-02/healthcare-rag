@@ -291,7 +291,7 @@ def main():
     judge_name = "none" if args.no_judge else config.JUDGE_MODEL
     run_name = f"{config.LLM_MODEL} | judge {judge_name} | {stamp}"
     print("=" * 64)
-    print(f"  Phase 12 eval — model {config.LLM_MODEL}, judge {judge_name}")
+    print(f"  Eval — model {config.LLM_MODEL}, judge {judge_name}")
     print(f"  {len(items)} questions")
     print("=" * 64)
 

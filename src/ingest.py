@@ -15,8 +15,10 @@ Run:
     python -m src.ingest          # (re)build the vector store from docs/, then search
 """
 import json
+import re
 import shutil
 import sys
+from collections import Counter
 from datetime import datetime
 
 from langchain_community.document_loaders import PyPDFLoader
@@ -70,6 +72,48 @@ def metadata_for(filename: str, manifest: dict) -> dict:
     }
 
 
+# ── Clean + split (shared by the corpus and by uploads) ───────────────────────
+
+# A line counts as a running header/footer when it appears on at least this
+# share of a document's pages. Measured on docs/: journal headers repeat on
+# 41-94% of pages, while real section headings stay under 32%.
+_REPEATED_LINE_SHARE = 0.35
+_MIN_PAGES_TO_CLEAN = 6       # too few pages to tell a header from content
+_MIN_LINE_CHARS = 12          # keeps short lines, e.g. a lone number in a table
+
+
+def _line_key(line: str) -> str:
+    # Digits vary between pages ("p. 207", "p. 208"), so compare without them.
+    return re.sub(r"\d+", "#", line.strip())
+
+
+def strip_repeated_lines(pages: list) -> list:
+    """Remove running headers and footers (journal name, report title, page
+    numbers) from every page. They carry no medical content, but they land in
+    about one chunk in ten, pull unrelated pages into search results, and the
+    model has copied one into an answer as if it were a source."""
+    if len(pages) < _MIN_PAGES_TO_CLEAN:
+        return pages
+    counts = Counter(key for page in pages
+                     for key in {_line_key(line) for line in page.page_content.splitlines()})
+    boilerplate = {key for key, n in counts.items()
+                   if len(key) >= _MIN_LINE_CHARS and n / len(pages) >= _REPEATED_LINE_SHARE}
+    for page in pages:
+        page.page_content = "\n".join(line for line in page.page_content.splitlines()
+                                      if _line_key(line) not in boilerplate)
+    return pages
+
+
+def split_pages(pages: list) -> list:
+    """One document's pages -> clean chunks. Each chunk keeps its page number."""
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=config.CHUNK_SIZE,
+        chunk_overlap=config.CHUNK_OVERLAP,
+        separators=["\n\n", "\n", ". ", " ", ""],
+    )
+    return splitter.split_documents(strip_repeated_lines(pages))
+
+
 # ── Load + chunk + tag ────────────────────────────────────────────────────────
 
 def load_and_chunk() -> list:
@@ -79,18 +123,12 @@ def load_and_chunk() -> list:
         raise FileNotFoundError(f"No PDFs in '{config.DOCS_DIR}'. Add documents and retry.")
 
     manifest = load_manifest()
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=config.CHUNK_SIZE,
-        chunk_overlap=config.CHUNK_OVERLAP,
-        separators=["\n\n", "\n", ". ", " ", ""],
-    )
-
     all_chunks = []
     print(f"\n  Ingesting {len(pdf_files)} document(s) from {config.DOCS_DIR}/\n")
     for path in pdf_files:
         meta = metadata_for(path.name, manifest)
         pages = PyPDFLoader(str(path)).load()
-        chunks = splitter.split_documents(pages)
+        chunks = split_pages(pages)
         for chunk in chunks:
             chunk.metadata.update(meta)   # PyPDF's own 'page' key is preserved
         all_chunks.extend(chunks)

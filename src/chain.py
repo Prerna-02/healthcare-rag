@@ -26,7 +26,6 @@ import tempfile
 import uuid
 from datetime import datetime
 
-from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_chroma import Chroma
 from langchain_community.cross_encoders import HuggingFaceCrossEncoder
 from langchain_community.document_loaders import PyPDFLoader
@@ -37,7 +36,7 @@ import config
 from src import guardrails
 from src import llm
 from src import retriever as R
-from src.ingest import is_current
+from src.ingest import is_current, split_pages
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -305,10 +304,6 @@ class Assistant:
         scoping is a metadata filter on the vector side and a chunk subset on the
         BM25 side (see R.hybrid_retriever), so a second document costs no extra
         embedding work."""
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=config.CHUNK_SIZE, chunk_overlap=config.CHUNK_OVERLAP,
-            separators=["\n\n", "\n", ". ", " ", ""])
-
         all_chunks, per_file, documents = [], {}, []
         for filename, pdf_bytes in files:
             with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
@@ -321,7 +316,7 @@ class Assistant:
                 os.unlink(tmp_path)                 # temp file removed immediately
 
             fresh = is_current(year)                # reuses the corpus freshness rule
-            chunks = splitter.split_documents(pages)
+            chunks = split_pages(pages)             # same cleaning + chunking as the corpus
             for chunk in chunks:
                 chunk.metadata.update({
                     "source_filename": filename,
