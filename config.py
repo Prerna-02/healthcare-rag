@@ -80,8 +80,11 @@ MAX_QUESTIONS_PER_DAY     = 300
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 # ── Chunking ──────────────────────────────────────────────────────────────────
-CHUNK_SIZE    = 512
-CHUNK_OVERLAP = 50
+# Picked in Phase 13 with eval/retrieval_check.py: right page in the top 5 went
+# from 18/30 (512/50, FETCH_K 10) to 24/30 (1000/150, FETCH_K 30). Bigger chunks
+# keep a table or list together with its heading.
+CHUNK_SIZE    = 1000
+CHUNK_OVERLAP = 150
 
 # ── Retrieval ─────────────────────────────────────────────────────────────────
 TOP_K = 5           # final chunks handed to the LLM per query
@@ -92,7 +95,8 @@ VECTOR_WEIGHT = 0.6  # semantic (vector) search each contributes. Must sum to 1.
 # Free, local cross-encoder that re-scores candidates against the question.
 RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 # Each base retriever fetches this many candidates; the reranker then trims to TOP_K.
-FETCH_K = 10
+# More candidates give the reranker more chances to find the right page.
+FETCH_K = 30
 
 # ── Confidence thresholds (similarity score 0.0–1.0) ─────────────────────────
 CONF_HIGH   = 0.75
