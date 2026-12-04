@@ -21,10 +21,14 @@ EVAL_DIR    = Path("./eval")
 # This is a switch, NOT a fallback chain: whichever backend is selected handles
 # every call. Set LLM_PROVIDER=claude (plus ANTHROPIC_API_KEY) to deploy.
 #
-# The RAGAS judge in eval/evaluate.py deliberately stays on Ollama regardless.
-# It makes many calls per question, so pointing it at a paid API would burn the
-# budget for a number that is only meant to be directional anyway.
 LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "ollama").lower()
+
+# ── Eval judge (eval/evaluate.py only, never the app) ─────────────────────────
+# A different, stronger model grades the answers, so the model under test is not
+# marking its own homework. Free tier: Google may use and human-review what is
+# sent, which is why the judge only ever sees the public PDFs in docs/, never
+# uploads. Needs GEMINI_API_KEY in .env.
+JUDGE_MODEL = "gemini-3.5-flash-lite"
 
 # ── LLM — Ollama (local, no API key needed) ───────────────────────────────────
 # Requires Ollama running: https://ollama.com
